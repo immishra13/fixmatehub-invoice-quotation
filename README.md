@@ -1,10 +1,5 @@
 # FixMateHub Invoice & Quotation Maker — GitHub Pages version
 
-**Try it live: https://immishra13.github.io/fixmatehub-invoice-quotation/**
-
-Verified live 30 Nov 2026: pasting the Belapur office message autofills every
-field, and the JPG download works.
-
 Single self-contained file: **`index.html`** (~1 MB). No server, no build step,
 no login, no CDN at runtime — everything is inlined (html2canvas 1.4.1 + jsPDF
 2.5.1 + logo + QR + stamp + signature as base64). It works offline once loaded.
@@ -38,20 +33,14 @@ no login, no CDN at runtime — everything is inlined (html2canvas 1.4.1 + jsPDF
    `https://<your-github-username>.github.io/<repo-name>/`
    e.g. `https://immishra13.github.io/fixmatehub-invoice-quotation/`
 
-## Files in this repo
+## Files in this folder
 
 | File | What it is |
 |---|---|
 | `index.html` | The finished single-file tool — this is the only file to upload. |
-| `README.md` | This file. |
-
-The build sources — `template.txt` (the tool's source template with
-placeholders) and `build.py` (the assembler that inlines the libraries +
-base64 images into `index.html`) — live outside this repo, in the local
-workspace. They are not committed here, so this repo stays exactly what
-GitHub Pages needs: the finished file plus its readme.
+| `template.txt` | The tool's source template (HTML/CSS/JS with placeholders). |
+| `build.py` | Assembler: inlines the libraries + base64 images into `index.html`. Re-run it after editing `template.txt`. |
 
 To rebuild after an edit: `python3 build.py` (needs the libraries in
 `/tmp/ghpages-libs/` — re-download with curl if that folder is gone:
-html2canvas 1.4.1 and jspdf 2.5.1 UMD from cdnjs), then upload the rebuilt
-`index.html` to this repo.
+html2canvas 1.4.1 and jspdf 2.5.1 UMD from cdnjs).

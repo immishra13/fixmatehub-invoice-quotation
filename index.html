@@ -968,79 +968,229 @@ function titleCase(s){
 function cleanName(s){
   return String(s||"").replace(/^(contact|name|client)\s*[:\-]?\s*/i,"").replace(/[:\-–—]+$/,"").replace(/\s+/g," ").trim();
 }
+/* ================= PASTE-TO-AUTOFILL (section-aware) =================
+   Understands the office-format message the way it is written:
+   - section headers (CLIENT DETAILS / SERVICE DETAILS / SCOPE / PAYMENT
+     TERMS / BANK DETAILS / TERMS & CONDITIONS) scope the fields, so the
+     company phones in the header never land in the client contact and the
+     bank "A/C Name" never becomes the client name.
+   - pipe tables:  N | description | qty | amount   (or with a rate column)
+   - label: value lines with many spellings (Client Name / Client / Name,
+     Invoice No. / Quotation No., Service Type / Location, Property Type)
+   - payment split (70% advance / 30% final) + scope bullets + T&C bullets
+   - keeps the old Belapur (numbered items + Quantity lines) and Bhavna
+     (single service, covers / not included) formats working.
+   The Invoice/Quotation switch still decides the document — the paste
+   never changes the type. */
+function stripBullet(s){
+  return String(s||"").replace(/^\s*(?:[-•✓*]|\d+[.)])\s+/,"").trim();
+}
+function isSectionHeader(line){
+  var t=String(line||"").trim();
+  if(/^CLIENT DETAILS\s*:?$/i.test(t)) return "client";
+  if(/^SERVICE DETAILS\s*:?$/i.test(t)) return "service";
+  if(/^PROJECT DETAILS\s*:?$/i.test(t)) return "project";
+  if(/^SCOPE OF WORK(\s*(&|AND)\s*INCLUSIONS)?\s*:?$/i.test(t)) return "scope";
+  if(/^PAYMENT TERMS\s*:?$/i.test(t)) return "payterms";
+  if(/^BANK DETAILS\s*:?$/i.test(t)) return "bank";
+  if(/^ADDITIONAL TERMS/i.test(t)) return "addterms";
+  if(/^TERMS\s*(&|AND)\s*CONDITIONS\s*:?$/i.test(t)) return "tc";
+  if(/^(INVOICE|QUOTATION)\s*$/i.test(t)) return "title";
+  return "";
+}
+// line-anchored "Label: value" (longest label first; optional "." after the
+// label so "Invoice No.:" matches). "A/C Name:" never matches "Name"
+// because the line must START with the label.
+function labelVal(line, labels){
+  for(var i=0;i<labels.length;i++){
+    var m=line.match(new RegExp("^\\s*"+labels[i]+"\\.?\\s*[:\\-–—]\\s*(.+)$","i"));
+    if(m) return {label:labels[i], value:m[1].trim()};
+  }
+  return null;
+}
+function validName(s){
+  s=String(s||"").trim();
+  if(!s || s.length>60) return false;
+  if(/[\d|+@₹]/.test(s)) return false; // digits, pipe, +91, email, money
+  if(!/[A-Za-z]/.test(s)) return false;
+  if(/^(fixmate|quotation|invoice|office|contact|phone|name|client|thank|service)/i.test(s)) return false;
+  return true;
+}
+function parseDateLine(line){
+  var m=line.match(/^\s*Date\s*[-:]\s*(.+)$/i);
+  if(!m) return "";
+  var v=m[1].trim();
+  var M2={jan:"Jan",feb:"Feb",mar:"Mar",apr:"Apr",may:"May",jun:"Jun",jul:"Jul",aug:"Aug",sep:"Sep",oct:"Oct",nov:"Nov",dec:"Dec"};
+  var dm=v.match(/^(\d{1,2})\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s*,?\s*(\d{2,4})?/i);
+  if(dm){
+    var yr=dm[3]?(dm[3].length===2?"20"+dm[3]:dm[3]):"2026";
+    return parseInt(dm[1],10)+" "+M2[dm[2].toLowerCase()]+" "+yr;
+  }
+  var dn=v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
+  if(dn){
+    var mo=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][parseInt(dn[2],10)-1];
+    if(mo) return parseInt(dn[1],10)+" "+mo+" "+(dn[3].length===2?"20"+dn[3]:dn[3]);
+  }
+  return "";
+}
 function parsePaste(raw){
   // 1) WIPE all job-specific fields first (no stale sample content survives)
   state.client=""; state.contact=""; state.address="";
   state.svcType=""; state.svcLoc=""; state.prop=""; state.cat=""; state.projScope="";
   state.items=[]; state.scope=[]; state.terms=[]; state.materials=[];
+  state.invoiceNo=""; state.quotationNo="";
+  state.tc = state.type==="invoice"?TC_INVOICE.slice():TC_QUOTATION.slice();
   var text=String(raw||"").replace(/\r/g,"");
   // strip WhatsApp "[dd/mm/yy, hh:mm] Name:" prefixes
   text=text.replace(/^\s*\[[^\]]+\]\s*[^:\n]*:\s*/gm,"");
   text=text.replace(/^\s*Office Fixmatehub:\s*/im,"");
   var lines=text.split("\n").map(function(l){return l.trim();}).filter(function(l){return l.length>0;});
-  var contacts=[]; // {name, phone}
-  var items=[], terms=[], scope=[], notIncl=[], covers="";
-  var total=null, clientName="", address="", location="", svcType="", svcLoc="";
-  var dateStr="";
+  var hasClientSection=lines.some(function(l){ return isSectionHeader(l)==="client"; });
 
-  // phones + names (whole text)
   var phoneRe=/(\+91[\s\-]?\d{5}[\s\-]?\d{5})/g;
-  var seenPhones={};
-  lines.forEach(function(line){
-    var pm;
+  function phonesWithContext(line){
+    var out=[], pm, lastEnd=0;
     phoneRe.lastIndex=0;
     while((pm=phoneRe.exec(line))!==null){
-      var phone=pm[1].replace(/[\s\-]+/g," ").trim();
-      var digits=phone.replace(/\D/g,"");
-      if(seenPhones[digits]) return; seenPhones[digits]=1;
-      var name="";
-      var after=line.slice(pm.index+pm[0].length).replace(/^[\s\-–—:]+/,"").trim();
-      var before=line.slice(0,pm.index).replace(/[\s\-–—:]+$/,"").trim();
-      var cand = after || before;
-      cand = cand.replace(/^(contact|name|client)\s*[:\-]?\s*/i,"").trim();
-      if(cand && !/fixmate|quotation|invoice|office/i.test(cand)) name=cleanName(cand);
-      contacts.push({name:name, phone:phone});
+      var before=line.slice(lastEnd,pm.index).replace(/^[\s|\-–—:]+/,"").replace(/[\s|\-–—:]+$/,"").trim();
+      out.push({phone:pm[1].replace(/[\s\-]+/g," ").trim(), before:before, raw:pm[0]});
+      lastEnd=pm.index+pm[0].length;
     }
-  });
-
-  // client name: "Name : X" line
-  lines.forEach(function(line){
-    var nm=line.match(/^Name\s*[:\-]\s*(.+)$/i);
-    if(nm && !clientName) clientName=cleanName(nm[1]);
-  });
-  // name before phone on same line ("Bhavna ma'am - +91 ...")
-  if(!clientName){
-    lines.forEach(function(line){
-      var mm=line.match(/^(.+?)\s*[-–—]\s*\+91/);
-      if(mm && !clientName){
-        var c=cleanName(mm[1]);
-        if(c && !/fixmate|office|quotation|invoice/i.test(c)) clientName=c;
-      }
-    });
+    return out;
+  }
+  var contacts=[]; // {name, phone}
+  function addPhone(phone, name){
+    var digits=phone.replace(/\D/g,"");
+    for(var k=0;k<contacts.length;k++) if(contacts[k].phone.replace(/\D/g,"")===digits) return;
+    contacts.push({name:name||"", phone:phone});
   }
 
-  // location from "QUOTATION – BELAPUR" header
-  lines.forEach(function(line){
-    var lm=line.match(/QUOTATION\s*[–—-]\s*(.+)$/i);
-    if(lm && !location) location=titleCase(lm[1].trim());
-  });
+  var items=[], terms=[], scope=[], tc=[], payTerms=[], notIncl=[], covers="";
+  var total=null, clientName="", address="", location="", svcType="", svcLoc="", prop="";
+  var dateStr="";
+  var section="";
+  var payBuf="";
+  function flushPay(){ if(payBuf){ payTerms.push(payBuf); payBuf=""; } }
+  var inNot=false;
 
-  // Belapur-style numbered items + Quantity lines
   for(var i=0;i<lines.length;i++){
-    var it=lines[i].match(/^(\d+)[.)]\s+(.+)$/);
+    var line=lines[i];
+    var sec=isSectionHeader(line);
+    if(sec){ if(sec!=="title"){ section=sec; flushPay(); inNot=false; } continue; }
+
+    // --- a list section ends at a rule line, a "Thank you" line, or an
+    // ALL-CAPS block line (AUTHORIZED SIGNATORY, THANK YOU...) — otherwise
+    // the signature/footer lines after the section would be swallowed as
+    // scope / terms / T&C lines.
+    if(section==="scope"||section==="tc"||section==="payterms"||section==="addterms"){
+      if(/^[-–—_]{2,}$/.test(line) || /^thank you/i.test(line) ||
+         (/^[A-Z][A-Z0-9\s&|!.,'()\/-]{3,}$/.test(line) && !/[a-z]/.test(line))){
+        section=""; flushPay(); inNot=false;
+      }
+    }
+
+    // --- pipe table rows:  N | description | qty | amount  (rate column optional)
+    var row=line.match(/^\s*(\d+)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(?:₹?\s*([\d,]+)\s*\|\s*)?₹?\s*([\d,]+)\s*$/);
+    if(row){
+      items.push({desc:row[2].trim(), sub:"", qty:row[3].trim(),
+        rate:row[4]?String(parseNum(row[4])):"", amount:String(parseNum(row[5]))});
+      continue;
+    }
+
+    // --- section content (consumed by its section first) ---
+    if(section==="payterms"){
+      if(/^\d+\s*%/.test(line)){ flushPay(); payBuf=line; }
+      else if(payBuf){ payBuf+=" — "+line; }
+      else { payBuf=line; }
+      continue;
+    }
+    if(section==="scope"){ scope.push(stripBullet(line)); continue; }
+    if(section==="tc"){ tc.push(stripBullet(line)); continue; }
+    if(section==="addterms"){ terms.push(stripBullet(line)); continue; }
+
+    // --- label: value lines ---
+    var dn=labelVal(line, ["Invoice No", "Invoice Number", "Invoice #"]);
+    if(dn){
+      var v=dn.value.split(/\s+/)[0];
+      if(state.type==="invoice") state.invoiceNo=v;
+      continue;
+    }
+    var qn=labelVal(line, ["Quotation No", "Quotation Number", "Quotation #"]);
+    if(qn){
+      var v2=qn.value.split(/\s+/)[0];
+      if(state.type==="quotation") state.quotationNo=v2;
+      continue;
+    }
+    var ds=parseDateLine(line);
+    if(ds){ dateStr=ds; continue; }
+    var cn=labelVal(line, ["Client Name", "Client", "Customer Name", "Name"]);
+    if(cn && validName(cn.value)){ clientName=cleanName(cn.value); continue; }
+    var ct=labelVal(line, ["Contact No", "Contact", "Phone", "Mobile"]);
+    if(ct){
+      // company phones live in the header, before CLIENT DETAILS — never client contact
+      if(section==="client" || !hasClientSection){
+        phonesWithContext(ct.value).forEach(function(p){
+          addPhone(p.phone, validName(p.before)?cleanName(p.before):"");
+        });
+      }
+      continue;
+    }
+    var ad=labelVal(line, ["Address", "Site Address"]);
+    if(ad){
+      if(section==="client" || !hasClientSection){
+        if(!address) address=ad.value.replace(/[.]+$/,"").trim();
+      }
+      continue;
+    }
+    var st=labelVal(line, ["Service Type", "Service"]);
+    if(st){ if(!svcType) svcType=st.value; continue; }
+    var sl=labelVal(line, ["Service Location", "Site Location", "Location"]);
+    if(sl){ if(!svcLoc) svcLoc=sl.value; continue; }
+    var pr=labelVal(line, ["Property Type", "Property"]);
+    if(pr){ if(!prop) prop=pr.value; continue; }
+
+    // --- total ---
+    var tm=line.match(/TOTAL\s*AMOUNT\s*:?\s*₹?\s*([\d,]+)/i) || line.match(/^Price\s*[:\-]?\s*₹?\s*([\d,]+)/i);
+    if(tm && total==null){ total=parseNum(tm[1]); continue; }
+
+    // --- Belapur location header: "QUOTATION – BELAPUR" ---
+    var lm=line.match(/QUOTATION\s*[–—-]\s*(.+)$/i);
+    if(lm && !location){ location=titleCase(lm[1].trim()); continue; }
+
+    // --- covers / not-included (Bhavna-style) ---
+    var cv=line.match(/^(Service\s+)?covers?\s+(.+)$/i);
+    if(cv){ covers=cv[2].trim(); continue; }
+    var ni=line.match(/not included\s*:?\s*(.+)$/i);
+    if(ni){
+      inNot=true;
+      ni[1].split(/[,;]/).forEach(function(n){ var t=n.trim(); if(t) notIncl.push(t); });
+      continue;
+    }
+    if(inNot){
+      if(/^(Price|Thank|Contact|Name)/i.test(line)){ inNot=false; }
+      else { notIncl.push(stripBullet(line)); continue; }
+    }
+    if(/^Flat no/i.test(line) && !address) address=titleCase(line);
+
+    // --- Belapur-style numbered items + Quantity lines ---
+    var it=line.match(/^(\d+)[.)]\s+(.+)$/);
     if(it){
       var desc=it[2].trim();
       var qline=lines[i+1]||"";
       var qm=qline.match(/Quantity\s*:\s*([\d.]+)\s*([A-Za-z.]+)?\s*[×x]\s*₹?\s*([\d,]+)\s*=\s*₹?\s*([\d,]+)/i);
       if(qm){
-        var qty=qm[1]+" "+(qm[2]||"Nos.");
-        items.push({desc:desc, sub:"", qty:qty, rate:String(parseNum(qm[3])), amount:String(parseNum(qm[4]))});
+        items.push({desc:desc, sub:"", qty:qm[1]+" "+(qm[2]||"Nos."), rate:String(parseNum(qm[3])), amount:String(parseNum(qm[4]))});
         i++;
       }else{
         items.push({desc:desc, sub:"", qty:"1 Job", rate:"", amount:""});
       }
+      continue;
     }
+    // standalone bullet lines are terms too (Belapur style)
+    if(/^•\s+/.test(line)) terms.push(line.replace(/^•\s*/,"").trim());
   }
+  flushPay();
+
   // "Quantity: 2 Nos. × ₹400 = ₹800" without number prefix (fallback)
   if(!items.length){
     lines.forEach(function(line){
@@ -1049,50 +1199,16 @@ function parsePaste(raw){
     });
   }
 
-  // total
-  lines.forEach(function(line){
-    var tm=line.match(/TOTAL\s*AMOUNT\s*:?\s*₹?\s*([\d,]+)/i) || line.match(/^Price\s*[:\-]?\s*₹?\s*([\d,]+)/i);
-    if(tm && total==null) total=parseNum(tm[1]);
-  });
-
-  // terms after "Additional Terms & Conditions"
-  var inTerms=false;
-  lines.forEach(function(line){
-    if(/Additional Terms/i.test(line)){ inTerms=true; return; }
-    if(inTerms){
-      if(/^(Thank you|One Home|Contact|Name\s*:)/i.test(line)){ inTerms=false; return; }
-      var t=line.replace(/^[•\-*]\s*/,"").trim();
-      if(t) terms.push(t);
-    }
-  });
-  // standalone bullet lines are terms too (Belapur style)
-  if(!terms.length){
+  // section-less formats (Belapur / Bhavna): scan whole text for phones,
+  // but a "name" only counts when the text next to the phone is a plausible
+  // person name — never another phone number or a "|" fragment.
+  if(!contacts.length){
     lines.forEach(function(line){
-      if(/^•\s+/.test(line)) terms.push(line.replace(/^•\s*/,"").trim());
+      phonesWithContext(line).forEach(function(p){
+        addPhone(p.phone, validName(p.before)?cleanName(p.before):"");
+      });
     });
   }
-
-  // Bhavna-style: address line (flat no ...), date, covers, not-included
-  lines.forEach(function(line){
-    if(/^Flat no/i.test(line) && !address) address=titleCase(line);
-    var dm=line.match(/^Date\s*[-:]\s*(\d{1,2})\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s*(\d{2,4})?/i);
-    if(dm){
-      var M2={jan:"Jan",feb:"Feb",mar:"Mar",apr:"Apr",may:"May",jun:"Jun",jul:"Jul",aug:"Aug",sep:"Sep",oct:"Oct",nov:"Nov",dec:"Dec"};
-      var yr=dm[3]?(dm[3].length===2?"20"+dm[3]:dm[3]):"2026";
-      dateStr=parseInt(dm[1],10)+" "+M2[dm[2].toLowerCase()]+" "+yr;
-    }
-    var cv=line.match(/^(Service\s+)?covers?\s+(.+)$/i);
-    if(cv) covers=cv[2].trim();
-  });
-  var inNot=false;
-  lines.forEach(function(line){
-    if(/not included/i.test(line)){ inNot=true; return; }
-    if(inNot){
-      if(/^Price/i.test(line)){ inNot=false; return; }
-      if(/^(Thank|Contact|Name)/i.test(line)){ inNot=false; return; }
-      notIncl.push(line.replace(/^[•\-*]\s*/,"").trim());
-    }
-  });
 
   // apply
   if(clientName) state.client=clientName;
@@ -1106,42 +1222,61 @@ function parsePaste(raw){
   if(items.length){
     state.items=items;
     if(total==null) total=computeTotals();
-    state.scope=items.map(function(it){ return "Supply of "+it.desc+" ("+it.qty+")."; });
-    var allDesc=items.map(function(x){return x.desc;}).join(" ");
     if(!svcType){
+      var allDesc=items.map(function(x){return x.desc;}).join(" ");
       if(/chair/i.test(allDesc)) svcType="Chair Rental Services";
       else if(/clean/i.test(allDesc)) svcType="Deep Cleaning Services";
     }
   }
-  // Bhavna single-service fallback
-  if(!items.length && total!=null){
-    state.items=[{desc:"Deep Cleaning Service", sub: covers?("Covers: "+covers):"", qty:"1 Job", rate:String(total), amount:String(total)}];
-    if(covers) state.scope=["Deep cleaning covers "+covers+"."];
-    svcType="Deep Cleaning Services";
-  }
+  // scope: pasted scope wins; else item-derived; else covers
+  if(scope.length) state.scope=scope;
+  else if(items.length) state.scope=items.map(function(it){ return "Supply of "+it.desc+" ("+it.qty+")."; });
+  else if(covers) state.scope=["Deep cleaning covers "+covers+"."];
   if(notIncl.length){
     notIncl.forEach(function(n){ state.scope.push("Not included – "+n+"."); });
   }
-  if(covers && !state.scope.length) state.scope=["Deep cleaning covers "+covers+"."];
-  if(terms.length) state.terms=terms;
+  // terms: payment-terms section wins; else additional-terms bullets
+  if(payTerms.length) state.terms=payTerms;
+  else if(terms.length) state.terms=terms;
+  // T&C: pasted section wins; else the type defaults set at the wipe above
+  if(tc.length) state.tc=tc;
+  // Bhavna single-service fallback: only a total, no item rows
+  if(!items.length && total!=null){
+    var svcDesc = svcType ? svcType.replace(/Services$/i,"Service") : "Deep Cleaning Service";
+    state.items=[{desc:svcDesc, sub: covers?("Covers: "+covers):"", qty:"1 Job", rate:String(total), amount:String(total)}];
+    if(covers && !state.scope.length) state.scope=["Deep cleaning covers "+covers+"."];
+    if(!svcType) svcType="Deep Cleaning Services";
+  }
   if(svcType) state.svcType=svcType;
   if(svcLoc) state.svcLoc=svcLoc;
+  if(prop) state.prop=prop;
   if(state.type==="quotation" && items.length && !state.prop){
     state.prop="Residential"; state.cat=state.svcType||"Services"; state.projScope="As per discussion";
   }
   if(total==null) total=computeTotals();
+  var missing=[];
+  if(!state.client) missing.push("client name");
+  if(state.type==="invoice" && !state.invoiceNo) missing.push("invoice no.");
+  if(state.type==="quotation" && !state.quotationNo) missing.push("quotation no.");
+  if(!state.items.length || !state.items.some(function(it){ return String(it.desc||"").trim(); })) missing.push("items");
+  if(total==null || isNaN(total)) missing.push("total");
   syncToForm(); render();
   return {
     client: state.client, contacts: contacts.map(function(c){return (c.name?c.name+" ":"")+c.phone;}),
     items: state.items.map(function(it){return it.desc+" | "+it.qty+" | ₹"+it.rate+" = ₹"+it.amount;}),
-    total: total, terms: state.terms.length
+    total: total, terms: state.terms.length,
+    docNo: state.type==="invoice"?state.invoiceNo:state.quotationNo,
+    missing: missing
   };
 }
+
 function autoFill(){
   var txt=$("pasteBox").value;
   if(!txt.trim()){ $("pasteStatus").textContent="Pehle paste box me office message paste karo."; $("pasteStatus").className="status err"; return; }
   var r=parsePaste(txt);
-  $("pasteStatus").textContent="Auto-fill ho gaya — Client: "+(r.client||"—")+" • "+r.contacts.length+" contact(s) • "+r.items.length+" item(s) • "+r.terms+" term(s) • Total ₹"+inr(r.total)+"/-";
+  var msg="Auto-fill ho gaya — Client: "+(r.client||"—")+" • "+(r.docNo||"no. nahi mila")+" • "+r.contacts.length+" contact(s) • "+r.items.length+" item(s) • "+r.terms+" term(s) • Total ₹"+inr(r.total)+"/-";
+  if(r.missing.length) msg+="  ⚠ Nahi mila: "+r.missing.join(", ")+" — form me bhar lo.";
+  $("pasteStatus").textContent=msg;
   $("pasteStatus").className="status ok";
 }
 $("pasteBox").addEventListener("paste",function(){ setTimeout(autoFill,60); });
@@ -1149,6 +1284,8 @@ $("pasteBox").addEventListener("paste",function(){ setTimeout(autoFill,60); });
 /* ================= SAMPLES (fictional) ================= */
 function loadSample(kind){
   setType(kind);
+  if(!state.invoiceNo) state.invoiceNo="FMH/2026/1108";
+  if(!state.quotationNo) state.quotationNo="FMH/Q/2026/1109";
   state.client=""; state.contact=""; state.address="";
   state.items=[]; state.scope=[]; state.terms=[]; state.materials=[];
   if(kind==="quotation"){
