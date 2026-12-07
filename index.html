@@ -77,6 +77,8 @@ table.items td .s{font-size:11.5px;color:#1A2A6B;line-height:1.4}
 .d-total{display:flex;justify-content:flex-end;align-items:center;gap:14px;margin-top:10px}
 .d-total .lbl{font-weight:bold;color:#0B4EA2;font-size:15px}
 .d-total .pill{background:#0D47A1;color:#fff;font-weight:bold;font-size:17px;padding:7px 16px;border-radius:20px}
+.d-subtotal{display:flex;justify-content:flex-end;align-items:center;gap:14px;margin-top:6px;font-size:14px;color:#1A2A6B}
+.d-subtotal.disc{color:#B71C1C;font-weight:bold}
 .d-words{background:#EAF3FD;border:1px solid #B2D3F2;border-radius:6px;padding:9px 12px;margin-top:10px;font-size:12.5px}
 .d-cols{display:flex;gap:10px;margin-top:12px}
 .d-cols .d-panel h3{font-size:13px}
@@ -141,6 +143,7 @@ table.items td .s{font-size:11.5px;color:#1A2A6B;line-height:1.4}
     <div class="grid">
       <div><label id="lblDocNo">Invoice No.</label><input type="text" id="fDocNo"></div>
       <div><label>Date</label><input type="text" id="fDate" placeholder="30 Nov 2026"></div>
+      <div><label>Discount (₹)</label><input type="text" id="fDiscount" placeholder="0"></div>
       <div><label>Client Name</label><input type="text" id="fClient"></div>
       <div><label>Contact (name + phone)</label><input type="text" id="fContact" placeholder="Mrunali pawar +91 76662 96219 | Mahima Madam +91 70450 66348"></div>
       <div><label>Client Address</label><input type="text" id="fAddress"></div>
@@ -666,6 +669,7 @@ var state = {
   quotationNo: "FMH/Q/2026/1109",
   date: todayStr(),
   client: "", contact: "", address: "",
+  discount: "",
   svcType: "", svcLoc: "",
   prop: "", cat: "", projScope: "",
   duration: "7 – 10 Days", svcTypeQ: "Renova – Home Revive",
@@ -729,7 +733,20 @@ function computeTotals(){
     if(!isNaN(q) && !isNaN(r)){ it.amount = String(Math.round(q*r)); a=q*r; }
     if(!isNaN(a)) total+=a;
   });
+  total-=discountVal();
+  if(total<0) total=0;
   return total;
+}
+// Discount (₹) — 0 when blank. Shown as Subtotal / Less: Discount / Total.
+function discountVal(){
+  var d=parseNum(state.discount);
+  return (isNaN(d)||d<0)?0:Math.round(d);
+}
+function discountBlock(total){
+  var d=discountVal();
+  if(!d) return "";
+  return '<div class="d-subtotal"><span>Subtotal</span><span>₹ '+inr(total+d)+'/-</span></div>'+
+         '<div class="d-subtotal disc"><span>Less: Discount</span><span>− ₹ '+inr(d)+'/-</span></div>';
 }
 function fileBase(){
   var slug=(state.client||"FixmateHub").replace(/[^A-Za-z0-9]+/g,"-").replace(/^-+|-+$/g,"");
@@ -740,6 +757,7 @@ function fileBase(){
 /* ================= FORM BINDING ================= */
 function syncFromForm(){
   state.date = $("fDate").value;
+  state.discount = $("fDiscount").value;
   state.client = $("fClient").value;
   state.contact = $("fContact").value;
   state.address = $("fAddress").value;
@@ -753,7 +771,7 @@ function syncFromForm(){
 function syncToForm(){
   $("fDocNo").value = state.type==="invoice"?state.invoiceNo:state.quotationNo;
   $("lblDocNo").textContent = state.type==="invoice"?"Invoice No.":"Quotation No.";
-  $("fDate").value=state.date; $("fClient").value=state.client; $("fContact").value=state.contact;
+  $("fDate").value=state.date; $("fDiscount").value=state.discount; $("fClient").value=state.client; $("fContact").value=state.contact;
   $("fAddress").value=state.address;
   $("fSvcType").value=state.svcType; $("fSvcLoc").value=state.svcLoc;
   $("fProp").value=state.prop; $("fCat").value=state.cat; $("fProjScope").value=state.projScope;
@@ -909,6 +927,7 @@ function render(){
     html += '<div class="d-panels">'+panel("Client Details",[["Name",state.client],["Contact",state.contact],["Address",state.address]])+
             panel("Service Details",[["Type",state.svcType],["Service Location",state.svcLoc]])+'</div>';
     html += itemsTable(["Service Description","Qty / Area","Rate (₹)","Amount (₹)"]);
+    html += discountBlock(total);
     html += '<div class="d-total"><span class="lbl">Total Outstanding</span><span class="pill">₹ '+inr(total)+'/-</span></div>';
     html += '<div class="d-words"><b>Amount in Words:</b> '+esc(wordsFor(total))+'.</div>';
     html += '<div class="d-cols">'+scopePanel()+termsPanel()+'</div>';
@@ -926,6 +945,7 @@ function render(){
     html += '<div class="d-panels">'+panel("Client Details",[["Name",state.client],["Contact",state.contact],["Address",state.address]])+
             panel("Project Details",[["Property Type",state.prop],["Service Category",state.cat],["Project Scope",state.projScope]])+'</div>';
     html += itemsTable(["Service Description","Specification / Quantity","Rate (₹)","Amount (₹)"]);
+    html += discountBlock(total);
     html += '<div class="d-total"><span class="lbl">Total Quotation</span><span class="pill">₹ '+inr(total)+'/-</span></div>';
     html += '<div class="d-words"><b>Amount in Words:</b> '+esc(wordsFor(total))+'.</div>';
     html += '<div class="d-cols">'+scopePanel()+matsPanel()+'</div>';
@@ -951,7 +971,7 @@ function setType(t){
   if(t==="quotation" && !state.terms.length) state.terms=TERMS_QUOTATION.slice();
   syncToForm(); render();
 }
-["fDocNo","fDate","fClient","fContact","fAddress","fSvcType","fSvcLoc","fProp","fCat","fProjScope","fDur","fSvcTypeQ"].forEach(function(id){
+["fDocNo","fDate","fDiscount","fClient","fContact","fAddress","fSvcType","fSvcLoc","fProp","fCat","fProjScope","fDur","fSvcTypeQ"].forEach(function(id){
   $(id).addEventListener("input",function(){
     if(id==="fDocNo"){ if(state.type==="invoice") state.invoiceNo=this.value; else state.quotationNo=this.value; }
     render();
@@ -1035,7 +1055,7 @@ function parseDateLine(line){
 }
 function parsePaste(raw){
   // 1) WIPE all job-specific fields first (no stale sample content survives)
-  state.client=""; state.contact=""; state.address="";
+  state.client=""; state.contact=""; state.address=""; state.discount="";
   state.svcType=""; state.svcLoc=""; state.prop=""; state.cat=""; state.projScope="";
   state.items=[]; state.scope=[]; state.terms=[]; state.materials=[];
   state.invoiceNo=""; state.quotationNo="";
@@ -1153,6 +1173,14 @@ function parsePaste(raw){
     var tm=line.match(/TOTAL\s*AMOUNT\s*:?\s*₹?\s*([\d,]+)/i) || line.match(/^Price\s*[:\-]?\s*₹?\s*([\d,]+)/i);
     if(tm && total==null){ total=parseNum(tm[1]); continue; }
 
+    // --- discount ("Discount: ₹30,000/-") — final total = items − discount ---
+    var dc=labelVal(line, ["Discount", "Less Discount"]);
+    if(dc){
+      var dv=parseNum(dc.value.replace(/^Rs\.?\s*/i,"").replace(/[−–—]/g,""));
+      if(!isNaN(dv) && dv>0) state.discount=String(Math.round(dv));
+      continue;
+    }
+
     // --- Belapur location header: "QUOTATION – BELAPUR" ---
     var lm=line.match(/QUOTATION\s*[–—-]\s*(.+)$/i);
     if(lm && !location){ location=titleCase(lm[1].trim()); continue; }
@@ -1253,7 +1281,9 @@ function parsePaste(raw){
   if(state.type==="quotation" && items.length && !state.prop){
     state.prop="Residential"; state.cat=state.svcType||"Services"; state.projScope="As per discussion";
   }
-  if(total==null) total=computeTotals();
+  // final total as rendered: items − discount (never the paste's pre-discount
+  // TOTAL AMOUNT line, so the status line matches the preview)
+  total=computeTotals();
   var missing=[];
   if(!state.client) missing.push("client name");
   if(state.type==="invoice" && !state.invoiceNo) missing.push("invoice no.");
@@ -1264,7 +1294,7 @@ function parsePaste(raw){
   return {
     client: state.client, contacts: contacts.map(function(c){return (c.name?c.name+" ":"")+c.phone;}),
     items: state.items.map(function(it){return it.desc+" | "+it.qty+" | ₹"+it.rate+" = ₹"+it.amount;}),
-    total: total, terms: state.terms.length,
+    total: total, terms: state.terms.length, discount: discountVal(),
     docNo: state.type==="invoice"?state.invoiceNo:state.quotationNo,
     missing: missing
   };
@@ -1275,6 +1305,7 @@ function autoFill(){
   if(!txt.trim()){ $("pasteStatus").textContent="Pehle paste box me office message paste karo."; $("pasteStatus").className="status err"; return; }
   var r=parsePaste(txt);
   var msg="Auto-fill ho gaya — Client: "+(r.client||"—")+" • "+(r.docNo||"no. nahi mila")+" • "+r.contacts.length+" contact(s) • "+r.items.length+" item(s) • "+r.terms+" term(s) • Total ₹"+inr(r.total)+"/-";
+  if(r.discount) msg+=" (Discount ₹"+inr(r.discount)+"/- kata hua)";
   if(r.missing.length) msg+="  ⚠ Nahi mila: "+r.missing.join(", ")+" — form me bhar lo.";
   $("pasteStatus").textContent=msg;
   $("pasteStatus").className="status ok";
@@ -1286,7 +1317,7 @@ function loadSample(kind){
   setType(kind);
   if(!state.invoiceNo) state.invoiceNo="FMH/2026/1108";
   if(!state.quotationNo) state.quotationNo="FMH/Q/2026/1109";
-  state.client=""; state.contact=""; state.address="";
+  state.client=""; state.contact=""; state.address=""; state.discount="";
   state.items=[]; state.scope=[]; state.terms=[]; state.materials=[];
   if(kind==="quotation"){
     state.client="Rohan Sharma"; state.contact="+91 98765 00001"; state.address="101, A Wing, Sunrise Residency, Mira Road East";
