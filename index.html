@@ -1184,10 +1184,11 @@ function parsePaste(raw){
     // --- advance paid ("Advance Paid: ₹50,000/-", "Advance: 50000",
     // "Payment Received: ...", "Amount Paid: ...") — shown as
     // Less: Advance Paid, never as Discount ---
-    var adv=labelVal(line, ["Advance Paid","Advance Payment","Advance Amount","Advance","Payment Received","Amount Paid","Paid Amount","Less Advance Paid","Less Advance"]);
+    var adv=labelVal(line, ["Advance Paid","Advance Payment","Advance Amount","Advance","Payment Received","Amount Paid","Paid Amount","Less Advance Paid","Less Advance"])
+      || (function(){var m=line.match(/^\s*Less\s*[:\-–—]?\s*(Advance Paid|Advance|Discount)\s*[:\-–—]?\s*(.+)$/i);return m?{label:m[1],value:m[2].trim()}:null;})();
     if(adv && !/%/.test(adv.value)){
       var av=parseNum(adv.value.replace(/^Rs\.?\s*/i,"").replace(/[−–—]/g,""));
-      if(!isNaN(av) && av>0) state.advance=String(Math.round(av));
+      if(!isNaN(av) && av>0){ if(/discount/i.test(adv.label)) state.discount=String(Math.round(av)); else state.advance=String(Math.round(av)); }
       continue;
     }
     // --- discount ("Discount: ₹30,000/-") — final total = items − discount ---
