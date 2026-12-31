@@ -1,5 +1,7 @@
 # FixMateHub Invoice & Quotation Maker — GitHub Pages version
 
+**Try it live:** https://immishra13.github.io/fixmatehub-invoice-quotation/
+
 Single self-contained file: **`index.html`** (~1 MB). No server, no build step,
 no login, no CDN at runtime — everything is inlined (html2canvas 1.4.1 + jsPDF
 2.5.1 + logo + QR + stamp + signature as base64). It works offline once loaded.
@@ -14,6 +16,10 @@ no login, no CDN at runtime — everything is inlined (html2canvas 1.4.1 + jsPDF
   and everything fills in: client, all contacts with names, items, total, terms.
   Handles both the Belapur quotation format and the Bhavna deep-cleaning format.
   Pasting wipes old job details first, so no stale content survives.
+- **Advance is not a discount** — `Advance Paid`, `Payment Received` and
+  `Amount Paid` in the paste show as `Less: Advance Paid`, never as Discount.
+  A real Discount keeps its own line, and both can show together. A terms line
+  like "70% advance" is a term, not a payment, so it deducts nothing.
 - **Live A4 preview** in the exact official FixMateHub designs.
 - **Download JPG / Download PDF** — real files built in the browser (no print
   dialog). After generating, the file also opens in a new tab so it can be
@@ -38,9 +44,7 @@ no login, no CDN at runtime — everything is inlined (html2canvas 1.4.1 + jsPDF
 | File | What it is |
 |---|---|
 | `index.html` | The finished single-file tool — this is the only file to upload. |
-| `template.txt` | The tool's source template (HTML/CSS/JS with placeholders). |
-| `build.py` | Assembler: inlines the libraries + base64 images into `index.html`. Re-run it after editing `template.txt`. |
+| `README.md` | This file. |
 
-To rebuild after an edit: `python3 build.py` (needs the libraries in
-`/tmp/ghpages-libs/` — re-download with curl if that folder is gone:
-html2canvas 1.4.1 and jspdf 2.5.1 UMD from cdnjs).
+The build sources (`template.txt`, `build.py`) live in the local workspace and
+are not committed to this repo, so this repo holds only the two files above.
